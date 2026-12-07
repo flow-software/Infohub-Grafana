@@ -8,6 +8,12 @@ Grafana plugins for Flow.
 
 Each release has a zip per platform (Windows, Linux, macOS), one for any platform, checksums and install steps. The plugin is not signed yet, so Grafana must be told to load it; see [`Flow/INSTALL.md`](Flow/INSTALL.md).
 
+## Support and security
+
+For help or to report a problem, log a request with [Flow Software support](https://support.flow-software.com/hc/en-us/requests/new). This repository does not take GitHub issues. Pull requests are welcome and are reviewed before merging.
+
+To report a security vulnerability privately, use **Report a vulnerability** on this repository's [Security tab](https://github.com/flow-software/Infohub-Grafana/security). Please don't post security problems in public.
+
 ## License
 
 The Flow plugin is licensed under the Apache License 2.0, copyright Flow Software: see [`Flow/LICENSE`](Flow/LICENSE) and [`Flow/NOTICE`](Flow/NOTICE).
