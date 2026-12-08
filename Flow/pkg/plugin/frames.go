@@ -18,8 +18,8 @@ func buildFrame(s series, info seriesInfo, qm queryModel) *data.Frame {
 
 	var value *data.Field
 	labels := seriesLabels(info)
-	if s.attribute != "" {
-		labels[s.attribute] = s.value
+	for _, p := range s.split {
+		labels[p.name] = p.value
 	}
 	if text {
 		vals := make([]*string, n)
@@ -52,9 +52,9 @@ func buildFrame(s series, info seriesInfo, qm queryModel) *data.Frame {
 		Description:       info.Description,
 	}
 	name := info.Path
-	if s.attribute != "" {
-		value.Config.DisplayNameFromDS += " · " + s.value
-		name += " · " + s.value
+	if len(s.split) > 0 {
+		value.Config.DisplayNameFromDS += " · " + s.splitName()
+		name += " · " + s.splitName()
 	}
 	if s.color != "" {
 		// Coloured as the attribute value is in Flow, like event tables and timelines.

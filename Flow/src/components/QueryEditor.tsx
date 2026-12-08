@@ -20,6 +20,7 @@ import type { BrowseKind, DataSource } from '../datasource';
 import {
   AttributeValueOption,
   ContextEvent,
+  EventAttributeRule,
   EventFormat,
   DepDirection,
   Calendar,
@@ -374,7 +375,7 @@ function MeasuresQueryEditor({
                   // Event periods are best drawn whole; calendar periods have no such option.
                   update(
                     v === 'event'
-                      ? { context: 'event', timeAt: 'period' }
+                      ? { context: 'event', timeAt: 'period', splitAttribute: undefined, splitValues: undefined }
                       : { context: undefined, timeAt: query.timeAt === 'period' ? 'end' : query.timeAt }
                   )
                 }
@@ -405,6 +406,9 @@ function MeasuresQueryEditor({
               onChange={(calendarId) => update({ calendarId })}
               tooltip="Period measures (hourly, shift, daily, ...) are read in this calendar. Only the calendars the selected measures have as context in Flow are listed."
             />
+          )}
+          {!eventContext && offerEventContext && (
+            <CalendarSplitFields datasource={datasource} query={query} items={items} update={update} />
           )}
           <InlineField
             label="Time at"
@@ -799,7 +803,10 @@ function EventContextFields({
 }) {
   // Answers are kept with the request they answer, so a stale one never shows.
   const [eventsAnswer, setEventsAnswer] = useState<{ key: string; list?: ContextEvent[]; error?: string }>();
-  const [valuesAnswer, setValuesAnswer] = useState<{ key: string; list: AttributeValueOption[] }>();
+  const [valuesAnswer, setValuesAnswer] = useState<{
+    key: string;
+    byAttribute: Record<string, AttributeValueOption[]>;
+  }>();
 
   const modelItems = useMemo(() => items.filter((it) => it.tree === 'model'), [items]);
   const modelKey = modelItems.map(itemKey).join(',');
@@ -828,21 +835,43 @@ function EventContextFields({
 
   const event = events?.find((e) => e.id === query.eventId);
   const attributes = event?.attributes ?? [];
-  const valuesKey = query.eventId && query.eventAttribute ? `${query.eventId}:${query.eventAttribute}` : '';
+  // The attribute rows: eventAttribute first, then eventAttributes.
+  const rules = useMemo(() => eventRulesOf(query), [query]);
+  const setRules = (next: EventAttributeRule[]) => update(eventRulesPatch(next));
+
+  // Values seen recently, per attribute in use, kept with the event they belong to.
+  const usedKey = rules.map((r) => r.attribute).join('\u0000');
   useEffect(() => {
-    if (!valuesKey || !query.eventId || !query.eventAttribute) {
+    const eventId = query.eventId;
+    const names = usedKey ? usedKey.split('\u0000') : [];
+    if (!eventId || names.length === 0) {
       return;
     }
     let cancelled = false;
-    datasource
-      .getEventValues(query.eventId, query.eventAttribute)
-      .then((list) => !cancelled && setValuesAnswer({ key: valuesKey, list }))
-      .catch(() => !cancelled && setValuesAnswer({ key: valuesKey, list: [] }));
+    Promise.all(names.map((a) => datasource.getEventValues(eventId, a).catch(() => [] as AttributeValueOption[])))
+      .then((lists) => {
+        if (cancelled) {
+          return;
+        }
+        const byAttribute: Record<string, AttributeValueOption[]> = {};
+        names.forEach((a, i) => (byAttribute[a] = lists[i]));
+        setValuesAnswer({ key: `${eventId}:${usedKey}`, byAttribute });
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [datasource, valuesKey, query.eventId, query.eventAttribute]);
-  const values = useMemo(() => (valuesAnswer?.key === valuesKey ? valuesAnswer.list : []), [valuesAnswer, valuesKey]);
+  }, [datasource, query.eventId, usedKey]);
+  const valuesOf = (attribute: string, picked: string[] | undefined): Array<ComboboxOption<string>> => {
+    const list = valuesAnswer?.key === `${query.eventId}:${usedKey}` ? (valuesAnswer.byAttribute[attribute] ?? []) : [];
+    const opts: Array<ComboboxOption<string>> = list.map((v) => ({ label: v.value, value: v.value }));
+    for (const v of picked ?? []) {
+      if (!opts.some((o) => o.value === v)) {
+        opts.push({ label: v, value: v });
+      }
+    }
+    return opts;
+  };
 
   const eventOptions = useMemo<Array<ComboboxOption<number>>>(() => {
     const opts = (events ?? []).map((e) => ({
@@ -856,16 +885,6 @@ function EventContextFields({
     }
     return opts;
   }, [events, query.eventId, query.eventLabel]);
-
-  const valueOptions = useMemo<Array<ComboboxOption<string>>>(() => {
-    const opts: Array<ComboboxOption<string>> = values.map((v) => ({ label: v.value, value: v.value }));
-    for (const v of query.eventValues ?? []) {
-      if (!opts.some((o) => o.value === v)) {
-        opts.push({ label: v, value: v });
-      }
-    }
-    return opts;
-  }, [values, query.eventValues]);
 
   const noEvents = events !== undefined && events.length === 0 && !error && modelItems.length > 0;
   const templateOnly = items.length > 0 && modelItems.length === 0;
@@ -897,56 +916,234 @@ function EventContextFields({
               eventAttribute: undefined,
               eventValues: undefined,
               eventSplit: undefined,
+              eventAttributes: undefined,
             })
           }
         />
       </InlineField>
       {query.eventId !== undefined && attributes.length > 0 && (
         <InlineField
-          label="Attribute"
+          label="Attributes"
           labelWidth={LABEL_WIDTH}
-          tooltip="Keep only periods whose attribute has one of the picked values, and/or give each value its own series. The values listed are those seen in the last 90 days; others can be typed."
+          tooltip="Keep only periods whose attribute has one of the picked values, and/or give each value its own series. With several attributes, periods must match every one, and Series per value on more than one gives a series per combination (e.g. Silo 1 · Recipe A). The values listed are those seen in the last 90 days; others can be typed."
         >
-          <Stack gap={1} wrap="wrap" alignItems="center">
-            <Combobox
-              id="query-editor-event-attribute"
-              width={20}
-              isClearable
-              placeholder="None"
-              options={attributes.map((a) => ({ label: a, value: a }))}
-              value={query.eventAttribute ?? null}
-              onChange={(o) =>
-                update({
-                  eventAttribute: o?.value,
-                  eventValues: undefined,
-                  eventSplit: o ? query.eventSplit : undefined,
-                })
+          <Stack direction="column" gap={1}>
+            {[...rules, undefined].map((rule, i) => {
+              // Each attribute once: a row offers those no other row uses.
+              const taken = rules.filter((_, j) => j !== i).map((r) => r.attribute);
+              const options = attributes.filter((a) => !taken.includes(a)).map((a) => ({ label: a, value: a }));
+              if (rule === undefined) {
+                // The empty row that adds one; hidden once every attribute is used.
+                return options.length === 0 ? null : (
+                  <Combobox
+                    key="add"
+                    id={`query-editor-event-attribute-${i}`}
+                    width={20}
+                    placeholder={i === 0 ? 'None' : 'Add attribute'}
+                    options={options}
+                    value={null}
+                    onChange={(o) => o && setRules([...rules, { attribute: o.value }])}
+                  />
+                );
               }
-            />
-            {query.eventAttribute && (
-              <MultiCombobox
-                id="query-editor-event-values"
-                width={40}
-                placeholder="All values"
-                createCustomValue
-                options={valueOptions}
-                value={query.eventValues ?? []}
-                onChange={(opts) => update({ eventValues: opts.length ? opts.map((o) => o.value) : undefined })}
-              />
-            )}
-            {query.eventAttribute && (
-              <InlineSwitch
-                id="query-editor-event-split"
-                label="Series per value"
-                showLabel
-                value={!!query.eventSplit}
-                onChange={(e) => update({ eventSplit: e.currentTarget.checked || undefined })}
-              />
-            )}
+              const change = (patch: Partial<EventAttributeRule>) =>
+                setRules(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+              return (
+                <Stack key={rule.attribute} gap={1} wrap="wrap" alignItems="center">
+                  <Combobox
+                    id={`query-editor-event-attribute-${i}`}
+                    width={20}
+                    options={[
+                      { label: rule.attribute, value: rule.attribute },
+                      ...options.filter((o) => o.value !== rule.attribute),
+                    ]}
+                    value={rule.attribute}
+                    onChange={(o) => o && change({ attribute: o.value, values: undefined })}
+                  />
+                  <MultiCombobox
+                    id={`query-editor-event-values-${i}`}
+                    width={40}
+                    placeholder="All values"
+                    createCustomValue
+                    options={valuesOf(rule.attribute, rule.values)}
+                    value={rule.values ?? []}
+                    onChange={(opts) => change({ values: opts.length ? opts.map((o) => o.value) : undefined })}
+                  />
+                  <InlineSwitch
+                    id={`query-editor-event-split-${i}`}
+                    label="Series per value"
+                    showLabel
+                    value={!!rule.split}
+                    onChange={(e) => change({ split: e.currentTarget.checked || undefined })}
+                  />
+                  <IconButton
+                    name="times"
+                    tooltip={`Remove ${rule.attribute}`}
+                    onClick={() => setRules(rules.filter((_, j) => j !== i))}
+                  />
+                </Stack>
+              );
+            })}
           </Stack>
         </InlineField>
       )}
     </>
+  );
+}
+
+/** The event attribute rows of a query: eventAttribute first, then eventAttributes. */
+export function eventRulesOf(query: FlowQuery): EventAttributeRule[] {
+  const rules: EventAttributeRule[] = [];
+  if (query.eventAttribute) {
+    rules.push({ attribute: query.eventAttribute, values: query.eventValues, split: query.eventSplit });
+  }
+  for (const r of query.eventAttributes ?? []) {
+    if (r.attribute) {
+      rules.push(r);
+    }
+  }
+  return rules;
+}
+
+/**
+ * Writes rows back: the first into eventAttribute (as saved before, so older
+ * versions of the plugin still read it), the rest into eventAttributes.
+ */
+export function eventRulesPatch(rules: EventAttributeRule[]): Partial<FlowQuery> {
+  const [first, ...rest] = rules;
+  return {
+    eventAttribute: first?.attribute,
+    eventValues: first?.values,
+    eventSplit: first?.split,
+    eventAttributes: rest.length ? rest : undefined,
+  };
+}
+
+function CalendarSplitFields({
+  datasource,
+  query,
+  items,
+  update,
+}: {
+  datasource: DataSource;
+  query: FlowQuery;
+  items: QueryItem[];
+  update: (patch: Partial<FlowQuery>) => void;
+}) {
+  const [eventsAnswer, setEventsAnswer] = useState<{ key: string; list: ContextEvent[] }>();
+  const [valuesAnswer, setValuesAnswer] = useState<{ key: string; list: string[] }>();
+
+  const modelItems = useMemo(() => items.filter((it) => it.tree === 'model'), [items]);
+  const modelKey = modelItems.map(itemKey).join(',');
+  useEffect(() => {
+    if (!modelKey) {
+      return;
+    }
+    let cancelled = false;
+    datasource
+      .getContextEvents(modelItems)
+      .then((list) => !cancelled && setEventsAnswer({ key: modelKey, list }))
+      .catch(() => !cancelled && setEventsAnswer({ key: modelKey, list: [] }));
+    return () => {
+      cancelled = true;
+    };
+    // modelKey stands for modelItems, whose identity changes with every new query object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasource, modelKey]);
+  const events = useMemo(() => (eventsAnswer?.key === modelKey ? eventsAnswer.list : []), [eventsAnswer, modelKey]);
+
+  const attributes = useMemo(() => {
+    const names: string[] = [];
+    for (const e of events) {
+      for (const a of e.attributes ?? []) {
+        if (!names.includes(a)) {
+          names.push(a);
+        }
+      }
+    }
+    return names;
+  }, [events]);
+
+  // Values seen recently, from every context event that has the attribute.
+  const attribute = query.splitAttribute;
+  const valuesKey = attribute ? `${modelKey}:${attribute}` : '';
+  useEffect(() => {
+    if (!valuesKey || !attribute) {
+      return;
+    }
+    const withAttribute = events.filter((e) => e.attributes?.includes(attribute));
+    let cancelled = false;
+    Promise.all(withAttribute.map((e) => datasource.getEventValues(e.id, attribute).catch(() => [])))
+      .then((lists) => {
+        const seen: string[] = [];
+        for (const v of lists.flat()) {
+          if (!seen.includes(v.value)) {
+            seen.push(v.value);
+          }
+        }
+        if (!cancelled) {
+          setValuesAnswer({ key: valuesKey, list: seen.sort() });
+        }
+      })
+      .catch(() => !cancelled && setValuesAnswer({ key: valuesKey, list: [] }));
+    return () => {
+      cancelled = true;
+    };
+  }, [datasource, valuesKey, attribute, events]);
+  const values = useMemo(() => (valuesAnswer?.key === valuesKey ? valuesAnswer.list : []), [valuesAnswer, valuesKey]);
+
+  const attributeOptions = useMemo<Array<ComboboxOption<string>>>(() => {
+    const opts = attributes.map((a) => ({ label: a, value: a }));
+    // Keep a saved attribute (or a variable) visible.
+    if (attribute && !opts.some((o) => o.value === attribute)) {
+      opts.unshift({ label: attribute, value: attribute });
+    }
+    return opts;
+  }, [attributes, attribute]);
+
+  const valueOptions = useMemo<Array<ComboboxOption<string>>>(() => {
+    const opts: Array<ComboboxOption<string>> = values.map((v) => ({ label: v, value: v }));
+    for (const v of query.splitValues ?? []) {
+      if (!opts.some((o) => o.value === v)) {
+        opts.push({ label: v, value: v });
+      }
+    }
+    return opts;
+  }, [values, query.splitValues]);
+
+  if (attributeOptions.length === 0) {
+    return null;
+  }
+  return (
+    <InlineField
+      label="Split by"
+      labelWidth={LABEL_WIDTH}
+      tooltip="Give each value of an event attribute its own series, e.g. flour used per Silo. Flow stores these split values for measures that have the event, with the attribute selected, in their context. Without a split, each period's total is read. The values listed are those seen in the last 90 days; others can be typed."
+    >
+      <Stack gap={1} wrap="wrap" alignItems="center">
+        <Combobox
+          id="query-editor-split-attribute"
+          width={20}
+          isClearable
+          createCustomValue
+          placeholder="None (totals)"
+          options={attributeOptions}
+          value={attribute ?? null}
+          onChange={(o) => update({ splitAttribute: o?.value, splitValues: undefined })}
+        />
+        {attribute && (
+          <MultiCombobox
+            id="query-editor-split-values"
+            width={40}
+            placeholder="All values"
+            createCustomValue
+            options={valueOptions}
+            value={query.splitValues ?? []}
+            onChange={(opts) => update({ splitValues: opts.length ? opts.map((o) => o.value) : undefined })}
+          />
+        )}
+      </Stack>
+    </InlineField>
   );
 }
 

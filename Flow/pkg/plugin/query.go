@@ -108,6 +108,17 @@ type queryModel struct {
 	EventAttribute string   `json:"eventAttribute"`
 	EventValues    []string `json:"eventValues"`
 	EventSplit     bool     `json:"eventSplit"`
+	// EventAttributes are further attributes to filter and split by, after
+	// EventAttribute (kept separate so dashboards saved before still read).
+	// Periods must match every attribute; splitting by several gives a
+	// series per combination of their values.
+	EventAttributes []eventAttributeRule `json:"eventAttributes"`
+	// SplitAttribute, in calendar context, reads each period's values split
+	// by this event attribute (one series per value) instead of the period
+	// total. The measures need the attribute in their event context in
+	// Flow. SplitValues keeps only those values.
+	SplitAttribute string   `json:"splitAttribute"`
+	SplitValues    []string `json:"splitValues"`
 
 	// AttributeFilter with AttributeValues keeps only measures whose model
 	// attribute has one of the values, e.g. Line = "Line 1" (dashboard
@@ -213,6 +224,29 @@ func (qm *queryModel) validate() error {
 		return fmt.Errorf("unknown annotation kind %q", qm.Annotate)
 	}
 	return nil
+}
+
+// eventAttributeRule filters event periods by one attribute (Values: any
+// of them; none keeps all) and, with Split, splits series by its values.
+type eventAttributeRule struct {
+	Attribute string   `json:"attribute"`
+	Values    []string `json:"values"`
+	Split     bool     `json:"split"`
+}
+
+// eventRules is the query's event attribute rules: EventAttribute first,
+// then EventAttributes, skipping rows without an attribute.
+func (qm queryModel) eventRules() []eventAttributeRule {
+	var out []eventAttributeRule
+	if qm.EventAttribute != "" {
+		out = append(out, eventAttributeRule{Attribute: qm.EventAttribute, Values: qm.EventValues, Split: qm.EventSplit})
+	}
+	for _, r := range qm.EventAttributes {
+		if r.Attribute != "" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // selection is the query's items resolved to measure ids, split by how Flow
@@ -333,11 +367,25 @@ type series struct {
 	id     int
 	points []point
 	tag    bool
-	// attribute and value name a series split by an event attribute, and
-	// color is the value's colour in Flow.
-	attribute, value, color string
+	// split names the attribute values a series is split by (one per split
+	// attribute, in order), and color is the value's colour in Flow when
+	// split by one attribute.
+	split []labelPair
+	color string
 	// superseded holds a measure's older versions, drawn as markers.
 	superseded bool
+}
+
+// labelPair is one attribute and its value.
+type labelPair struct{ name, value string }
+
+// splitName is the series' split values joined, e.g. "Silo 1 · Brown".
+func (s series) splitName() string {
+	parts := make([]string, len(s.split))
+	for i, p := range s.split {
+		parts[i] = p.value
+	}
+	return strings.Join(parts, " · ")
 }
 
 type point struct {
@@ -489,8 +537,8 @@ func (d *Datasource) run(ctx context.Context, qm queryModel, q backend.DataQuery
 		if a, b := pathOf(infos, all[i].id), pathOf(infos, all[j].id); a != b {
 			return a < b
 		}
-		if all[i].value != all[j].value {
-			return all[i].value < all[j].value
+		if a, b := all[i].splitName(), all[j].splitName(); a != b {
+			return a < b
 		}
 		return !all[i].superseded && all[j].superseded
 	})
@@ -556,10 +604,17 @@ func pathOf(infos map[int]seriesInfo, id int) string {
 func (d *Datasource) readPeriods(ctx context.Context, sel *selection, calendarID int, tr backend.TimeRange, qm queryModel) ([]series, []string, error) {
 	atEnd := qm.TimeAt == "end"
 	all := qm.allVersions()
+	// Split by an event attribute: Flow returns each period's values per
+	// attribute value (and no total), which become a series per value.
+	split := qm.Context != contextEvent && qm.SplitAttribute != ""
+	keep := map[string]bool{}
+	for _, v := range qm.SplitValues {
+		keep[v] = true
+	}
 	res, err := d.client.MeasureData(ctx, flow.MeasureDataRequest{
 		IDs: sel.periodIDs, TemplateIDs: sel.periodTemplateIDs,
 		CalendarID: calendarID, From: tr.From, To: tr.To, Limit: periodLimit,
-		Users: qm.IncludeVersion || all, AllVersions: all,
+		Users: qm.IncludeVersion || all, AllVersions: all, Attributes: split,
 	})
 	if flow.IsNoData(err) {
 		return nil, nil, nil
@@ -575,11 +630,47 @@ func (d *Datasource) readPeriods(ctx context.Context, sel *selection, calendarID
 	if res.Continuation != nil {
 		warnings = append(warnings, fmt.Sprintf("Flow returned only the first %d periods; some values are missing. Narrow the time range or select fewer measures.", periodLimit))
 	}
+	// group is one series and its superseded versions.
+	type group struct{ s, old series }
+	unsplit := 0
 	out := make([]series, 0, len(res.Values))
 	for _, v := range res.Values {
-		s := series{id: v.ID, points: make([]point, 0, len(v.Data))}
-		old := series{id: v.ID, superseded: true}
+		groups := map[string]*group{}
+		var order []string
+		get := func(key, color string) *group {
+			g, ok := groups[key]
+			if !ok {
+				g = &group{s: series{id: v.ID}, old: series{id: v.ID, superseded: true}}
+				if split {
+					g.s.split = []labelPair{{qm.SplitAttribute, key}}
+					g.old.split = g.s.split
+				}
+				groups[key] = g
+				order = append(order, key)
+			}
+			if g.s.color == "" && color != "" {
+				g.s.color, g.old.color = color, color
+			}
+			return g
+		}
+		if !split {
+			// A measure without values in range still shows as a series.
+			get("", "")
+		}
 		for _, p := range v.Data {
+			key, color := "", ""
+			if split {
+				if p.Attribute == nil || !strings.EqualFold(p.Attribute.Name, qm.SplitAttribute) {
+					continue
+				}
+				key, color = p.Attribute.Value, p.Attribute.Color
+				if key == "" {
+					key = noEventValue
+				}
+				if len(keep) > 0 && !keep[key] {
+					continue
+				}
+			}
 			t := p.Start
 			if atEnd && p.End != nil {
 				t = p.End
@@ -595,18 +686,31 @@ func (d *Datasource) readPeriods(ctx context.Context, sel *selection, calendarID
 				pt.quality = p.Detail.Quality.Value
 			}
 			withVersion(&pt, p)
+			g := get(key, color)
 			if all && p.Detail != nil && !p.Detail.Preferred {
-				old.points = append(old.points, pt)
+				g.old.points = append(g.old.points, pt)
 				continue
 			}
-			s.points = append(s.points, pt)
+			g.s.points = append(g.s.points, pt)
 		}
-		sort.SliceStable(s.points, func(i, j int) bool { return s.points[i].t.Before(s.points[j].t) })
-		out = append(out, s)
-		if len(old.points) > 0 {
-			sort.SliceStable(old.points, func(i, j int) bool { return old.points[i].t.Before(old.points[j].t) })
-			out = append(out, old)
+		if split && len(order) == 0 {
+			// Kept as an empty series so the measure still shows.
+			unsplit++
+			out = append(out, series{id: v.ID})
+			continue
 		}
+		for _, key := range order {
+			g := groups[key]
+			sort.SliceStable(g.s.points, func(i, j int) bool { return g.s.points[i].t.Before(g.s.points[j].t) })
+			out = append(out, g.s)
+			if len(g.old.points) > 0 {
+				sort.SliceStable(g.old.points, func(i, j int) bool { return g.old.points[i].t.Before(g.old.points[j].t) })
+				out = append(out, g.old)
+			}
+		}
+	}
+	if unsplit > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d of the measures have no values split by %s in this range. In Flow, a measure is split only by the event attributes in its context (an event with %s selected under the measure's Context).", unsplit, qm.SplitAttribute, qm.SplitAttribute))
 	}
 	return out, warnings, nil
 }

@@ -196,6 +196,10 @@ type PeriodValue struct {
 	// Attributes are the event period's attribute values, for values read
 	// per event period (eventPeriods=true, attributes=true).
 	Attributes []AttributeValue `json:"attributes"`
+	// Attribute is the event attribute value a calendar period value is
+	// split by, for calendar values read with attributes=true. Flow then
+	// returns only the split values, not the period's total.
+	Attribute *AttributeValue `json:"attribute"`
 	// Comments are only sent when asked for (comments=true).
 	Comments []Comment `json:"comments"`
 	// Limits are the limits this value breaks, only sent when asked for

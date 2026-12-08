@@ -98,6 +98,19 @@ export interface FlowQuery extends DataQuery {
   eventValues?: string[];
   /** One series per value of eventAttribute. */
   eventSplit?: boolean;
+  /**
+   * Further attributes after eventAttribute. Periods must match every one;
+   * splitting by several gives a series per combination of their values.
+   */
+  eventAttributes?: EventAttributeRule[];
+  /**
+   * Calendar context: read each period's values split by this event attribute
+   * (one series per value, e.g. per Silo) instead of the period total. The
+   * measures need the attribute in their event context in Flow.
+   */
+  splitAttribute?: string;
+  /** With splitAttribute, keep only these values. */
+  splitValues?: string[];
 
   /**
    * Keep only measures whose model attribute has one of the values, e.g.
@@ -232,6 +245,13 @@ export interface ContextEvent {
 }
 
 /** A value of an event attribute, with its colour in Flow. */
+/** One event attribute to filter periods by (values: any of them) and/or split series by. */
+export interface EventAttributeRule {
+  attribute: string;
+  values?: string[];
+  split?: boolean;
+}
+
 export interface AttributeValueOption {
   value: string;
   color?: string;

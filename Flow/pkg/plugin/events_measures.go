@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/flow-software/Infohub-Grafana/Flow/pkg/flow"
@@ -44,12 +45,20 @@ func (d *Datasource) readEventPeriods(ctx context.Context, sel *selection, qm qu
 		notices = append(notices, fmt.Sprintf("Flow returned only the first %d event periods; some values are missing. Narrow the time range or select fewer measures.", periodLimit))
 	}
 
-	keep := map[string]bool{}
-	for _, v := range qm.EventValues {
-		keep[v] = true
+	rules := qm.eventRules()
+	keep := make([]map[string]bool, len(rules))
+	splits := 0
+	for i, r := range rules {
+		if len(r.Values) > 0 {
+			keep[i] = map[string]bool{}
+			for _, v := range r.Values {
+				keep[i][v] = true
+			}
+		}
+		if r.Split {
+			splits++
+		}
 	}
-	filter := qm.EventAttribute != "" && len(keep) > 0
-	split := qm.EventAttribute != "" && qm.EventSplit
 	// A period still running is drawn up to now, or the range end if sooner.
 	openEnd := time.Now()
 	if tr.To.Before(openEnd) {
@@ -71,33 +80,41 @@ func (d *Datasource) readEventPeriods(ctx context.Context, sel *selection, qm qu
 		groups := map[string]*group{}
 		var order []string
 		for _, p := range v.Data {
-			value, color := "", ""
-			if qm.EventAttribute != "" {
-				value = noEventValue
-				if a, ok := findAttribute(p.Attributes, qm.EventAttribute); ok && a.Value != "" {
-					value, color = a.Value, a.Color
+			// The period must have one of the kept values of every rule; its
+			// values of the split rules make its series.
+			var split []labelPair
+			color, ok := "", true
+			for i, r := range rules {
+				value, c := noEventValue, ""
+				if a, found := findAttribute(p.Attributes, r.Attribute); found && a.Value != "" {
+					value, c = a.Value, a.Color
+				}
+				if keep[i] != nil && !keep[i][value] {
+					ok = false
+					break
+				}
+				if r.Split {
+					split = append(split, labelPair{r.Attribute, value})
+					color = c
 				}
 			}
-			if filter && !keep[value] {
+			if !ok || p.Start == nil {
 				continue
 			}
-			if p.Start == nil {
-				continue
+			parts := make([]string, len(split))
+			for i, sp := range split {
+				parts[i] = sp.value
 			}
-			key := ""
-			if split {
-				key = value
-			}
-			g, ok := groups[key]
-			if !ok {
-				g = &group{s: series{id: v.ID}}
-				if split {
-					g.s.attribute, g.s.value = qm.EventAttribute, value
-				}
+			key := strings.Join(parts, "\x00")
+			g, found := groups[key]
+			if !found {
+				g = &group{s: series{id: v.ID, split: split}}
 				groups[key] = g
 				order = append(order, key)
 			}
-			if split && g.s.color == "" {
+			// Flow's colour only when split by one attribute: with several,
+			// every combination with that value would share it.
+			if splits == 1 && g.s.color == "" {
 				g.s.color = color
 			}
 			pv := periodValue{start: p.Start.Time, end: openEnd, running: p.End == nil, pt: point{value: p.Value, quality: 192, start: p.Start.Time}}

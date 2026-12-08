@@ -512,3 +512,61 @@ func TestNodeGraphArcs(t *testing.T) {
 		t.Errorf("calculated arc config = %+v", f.Config)
 	}
 }
+
+func TestShortFormula(t *testing.T) {
+	const f = "Line OEE.Availability ShiftValue == null ? (double?)null : Line OEE.Availability ShiftValue * Other OEE.Quality / 100"
+	want := "Availability ShiftValue == null ? (double?)null : Availability ShiftValue * Other OEE.Quality / 100"
+	if got := shortFormula(f, "Line OEE"); got != want {
+		t.Errorf("shortFormula = %q, want %q", got, want)
+	}
+	// A longer name that ends in the metric's name keeps its full name.
+	if got := shortFormula("Line1Packing.X + Packing.Y", "Packing"); got != "Line1Packing.X + Y" {
+		t.Errorf("shortFormula = %q", got)
+	}
+	if got := shortFormula("Good / Planned", ""); got != "Good / Planned" {
+		t.Errorf("no metric: %q", got)
+	}
+}
+
+func TestWrapFormula(t *testing.T) {
+	if got := wrapFormula("Good / Planned * 100", 70); len(got) != 1 || got[0] != "Good / Planned * 100" {
+		t.Errorf("short formula = %q", got)
+	}
+	f := "Availability ShiftValue == null || Performance ShiftValue == null || Quality ShiftValue == null ? (double?)null : Availability ShiftValue * Performance ShiftValue * Quality ShiftValue / 10000"
+	lines := wrapFormula(f, 70)
+	if len(lines) < 3 {
+		t.Fatalf("lines = %q", lines)
+	}
+	for _, l := range lines {
+		if len(l) > 70 {
+			t.Errorf("line over 70: %q", l)
+		}
+		// Breaks fall before operators, so no row ends inside a name.
+		if strings.HasSuffix(l, "Availability") || strings.HasSuffix(l, "Performance") || strings.HasSuffix(l, "Quality") {
+			t.Errorf("name split at end of %q", l)
+		}
+	}
+	if got := strings.Join(lines, " "); got != f {
+		t.Errorf("rejoined = %q", got)
+	}
+}
+
+func TestWrappedDetailFields(t *testing.T) {
+	long := strings.Repeat("Availability ShiftValue * ", 6) + "100"
+	fields := wrappedDetailFields("calculation", "Calculation", []string{"Good / Planned", long, ""})
+	if len(fields) < 2 {
+		t.Fatalf("fields = %d", len(fields))
+	}
+	if fields[0].Name != "detail__calculation" || fields[0].Config.DisplayName != "Calculation" {
+		t.Errorf("first field = %s %q", fields[0].Name, fields[0].Config.DisplayName)
+	}
+	if fields[1].Name != "detail__calculation2" {
+		t.Errorf("second field = %s", fields[1].Name)
+	}
+	// Short and empty values leave the carry-on rows empty, so the menu hides them.
+	for _, f := range fields[1:] {
+		if v := f.At(0).(string); v != "" {
+			t.Errorf("%s for the short formula = %q", f.Name, v)
+		}
+	}
+}

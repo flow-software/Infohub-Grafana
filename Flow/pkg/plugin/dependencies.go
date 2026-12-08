@@ -506,9 +506,12 @@ type depName struct {
 	Name string // Metric.Measure
 	// Own is the measure's own name, without its metric and parent
 	// measures.
-	Own  string
-	Path string // folder path for model measures
-	UOM  string
+	Own string
+	// Metric is the name of the metric the measure belongs to: its formula
+	// names its siblings "Metric.Measure".
+	Metric string
+	Path   string // folder path for model measures
+	UOM    string
 }
 
 // depNames names every measure in the rows: model measures with their folder
@@ -611,6 +614,7 @@ func (d *Datasource) depMetricNames(ctx context.Context, graphs map[flow.Tree]*d
 					continue
 				}
 				n.Name = m.Name
+				n.Metric = metricNames[metricID]
 				prefix := metricNames[metricID]
 				if id := refID(m.Parent); id != 0 {
 					prefix = byID[id].Name
@@ -714,7 +718,7 @@ func depNodeGraph(rows []depRow, names map[string]depName, values map[string]dep
 				n.subtitle = m.Interval
 				n.retrieval = strings.ToLower(m.Retrieval)
 				info := depInfoOf(m)
-				n.calculation, n.aggregation, n.source = info.Calculation, info.Aggregation, depSource(info, tree, names)
+				n.calculation, n.aggregation, n.source = shortFormula(info.Calculation, nm.Metric), info.Aggregation, depSource(info, tree, names)
 				if _, ok := retrievalColors[strings.ToLower(m.Retrieval)]; ok {
 					n.kind = strings.ToLower(m.Retrieval)
 				}
@@ -758,7 +762,13 @@ func depNodeGraph(rows []depRow, names map[string]depName, values map[string]dep
 		}
 		seenEdge[eid] = true
 		edgeIDs, sources, targets = append(edgeIDs, eid), append(sources, src), append(targets, dst)
-		edgeStats, edgeDetails = append(edgeStats, r.Relation), append(edgeDetails, r.Detail)
+		edgeDetail := r.Detail
+		if r.Relation == "calculation" {
+			// The formula is the built measure's, so names in its metric
+			// drop the metric.
+			edgeDetail = shortFormula(edgeDetail, names[dst].Metric)
+		}
+		edgeStats, edgeDetails = append(edgeStats, r.Relation), append(edgeDetails, edgeDetail)
 	}
 
 	col := func(get func(node) string) []string {
@@ -771,7 +781,7 @@ func depNodeGraph(rows []depRow, names map[string]depName, values map[string]dep
 	detail := func(name, label string, get func(node) string) *data.Field {
 		return detailField(name, label, col(get))
 	}
-	nodeFrame := data.NewFrame("nodes",
+	fields := []*data.Field{
 		data.NewField("id", nil, col(func(n node) string { return n.id })),
 		data.NewField("title", nil, col(func(n node) string { return n.title })),
 		data.NewField("subtitle", nil, col(func(n node) string { return n.subtitle })),
@@ -779,14 +789,16 @@ func depNodeGraph(rows []depRow, names map[string]depName, values map[string]dep
 		detail("measureId", "Measure ID", func(n node) string { return n.measureID }),
 		detail("path", "Path", func(n node) string { return n.path }),
 		detail("retrieval", "Retrieval", func(n node) string { return n.retrieval }),
-		detail("calculation", "Calculation", func(n node) string { return n.calculation }),
+	}
+	fields = append(fields, wrappedDetailFields("calculation", "Calculation", col(func(n node) string { return n.calculation }))...)
+	nodeFrame := data.NewFrame("nodes", append(fields,
 		detail("aggregation", "Aggregation", func(n node) string { return n.aggregation }),
 		detail("source", "Data source", func(n node) string { return n.source }),
 		detail("enteredBy", "Entered by", func(n node) string { return n.enteredBy }),
 		detail("valueTime", "Period", func(n node) string { return n.valueAt }),
 		detail("version", "Version", func(n node) string { return n.version }),
 		detail("note", "Note", func(n node) string { return n.note }),
-	)
+	)...)
 	// The ring colour comes from arc fields rather than one colour field:
 	// the panel then lists them as its legend. Only the kinds in this graph
 	// get a field, so the legend stays short.
@@ -814,13 +826,12 @@ func depNodeGraph(rows []depRow, names map[string]depName, values map[string]dep
 }
 
 func depEdgeFrame(ids, sources, targets, stats, details []string) *data.Frame {
-	f := data.NewFrame("edges",
+	f := data.NewFrame("edges", append([]*data.Field{
 		data.NewField("id", nil, ids),
 		data.NewField("source", nil, sources),
 		data.NewField("target", nil, targets),
 		data.NewField("mainstat", nil, stats),
-		detailField("formula", "Detail", details),
-	)
+	}, wrappedDetailFields("formula", "Detail", details)...)...)
 	f.Meta = &data.FrameMeta{PreferredVisualization: data.VisTypeNodeGraph}
 	return f
 }
@@ -847,4 +858,122 @@ func latestValueField(values []string) *data.Field {
 	f := data.NewField("mainstat", nil, values)
 	f.Config = &data.FieldConfig{DisplayName: "Latest value"}
 	return f
+}
+
+// formulaWidth is how many characters of a formula one row of the Node
+// Graph menu takes. The menu does not wrap, so a longer formula runs off
+// the screen.
+const formulaWidth = 70
+
+// wrappedDetailFields is a detail column whose long values go on over
+// further rows: the first keeps the label, the rest have a blank one. The
+// menu leaves out empty values, so a short value shows a single row.
+func wrappedDetailFields(name, label string, values []string) []*data.Field {
+	lines := make([][]string, len(values))
+	rows := 1
+	for i, v := range values {
+		lines[i] = wrapFormula(v, formulaWidth)
+		rows = max(rows, len(lines[i]))
+	}
+	out := make([]*data.Field, rows)
+	for r := range rows {
+		col := make([]string, len(values))
+		for i := range values {
+			if r < len(lines[i]) {
+				col[i] = lines[i][r]
+			}
+		}
+		if r == 0 {
+			out[r] = detailField(name, label, col)
+		} else {
+			// A blank label: the menu shows the row as a carry-on of the one above.
+			out[r] = detailField(name+strconv.Itoa(r+1), " ", col)
+		}
+	}
+	return out
+}
+
+// wrapFormula splits a formula into rows of at most width characters,
+// breaking before an operator (" ? ", " * ", " || "...) so a measure name,
+// which may hold spaces, stays whole. A part with no operator in it that is
+// still too long breaks at spaces.
+func wrapFormula(formula string, width int) []string {
+	formula = strings.TrimSpace(formula)
+	if formula == "" {
+		return nil
+	}
+	if len([]rune(formula)) <= width {
+		return []string{formula}
+	}
+	var parts []string
+	start := 0
+	for i := 1; i < len(formula); i++ {
+		if formula[i] != ' ' {
+			continue
+		}
+		j := i + 1
+		for j < len(formula) && strings.IndexByte("?:|&*/+-=!<>%", formula[j]) >= 0 {
+			j++
+		}
+		if j > i+1 && (j == len(formula) || formula[j] == ' ') {
+			parts = append(parts, formula[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, formula[start:])
+
+	var lines []string
+	line := ""
+	add := func(piece, sep string) {
+		switch {
+		case line == "":
+			line = piece
+		case len([]rune(line))+len(sep)+len([]rune(piece)) <= width:
+			line += sep + piece
+		default:
+			lines = append(lines, line)
+			line = piece
+		}
+	}
+	for _, p := range parts {
+		if len([]rune(p)) <= width {
+			add(p, " ")
+			continue
+		}
+		for _, w := range strings.Fields(p) {
+			add(w, " ")
+		}
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// shortFormula drops the metric name from the names in a measure's formula
+// that are in its own metric: in a Line OEE measure,
+// "Line OEE.Availability ShiftValue" reads
+// "Availability ShiftValue". Names in other metrics stay in full.
+func shortFormula(formula, metric string) string {
+	if metric == "" || formula == "" {
+		return formula
+	}
+	prefix := metric + "."
+	var b strings.Builder
+	for i := 0; i < len(formula); {
+		if strings.HasPrefix(formula[i:], prefix) && (i == 0 || !isNamePart(formula[i-1])) {
+			i += len(prefix)
+			continue
+		}
+		b.WriteByte(formula[i])
+		i++
+	}
+	return b.String()
+}
+
+// isNamePart is whether a byte can be part of a measure name next to it, so
+// "Line1Packing.X" is not read as a "Packing." name.
+func isNamePart(c byte) bool {
+	return c == '_' || c == '.' || c >= 0x80 ||
+		('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }

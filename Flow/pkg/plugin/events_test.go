@@ -432,3 +432,58 @@ func TestEventPeriodsVariableLastDays(t *testing.T) {
 		t.Errorf("read %s to %s, want the last 30 days, not the time range", from, to)
 	}
 }
+
+// Several attributes: periods must match every one; splitting by two gives a
+// series per combination of their values, without Flow's colours.
+func TestMeasuresInEventContextSeveralAttributes(t *testing.T) {
+	f, srv := newFakeFlow(t)
+	f.handlers["/api/v1/data/measures"] = func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"errors": []string{}, "values": []map[string]any{{"id": 200, "data": []map[string]any{
+			{"start": "2026-10-06T00:00:00Z", "end": "2026-10-06T00:30:00Z", "value": 1, "attributes": []any{attr("Silo", "Silo 1", "#111111"), attr("Recipe", "Brown", "#222222"), attr("Crew", "A", "")}},
+			{"start": "2026-10-06T00:30:00Z", "end": "2026-10-06T01:00:00Z", "value": 2, "attributes": []any{attr("Silo", "Silo 1", "#111111"), attr("Recipe", "Bob", ""), attr("Crew", "A", "")}},
+			{"start": "2026-10-06T01:00:00Z", "end": "2026-10-06T01:30:00Z", "value": 3, "attributes": []any{attr("Silo", "Silo 2", ""), attr("Recipe", "Brown", "#222222"), attr("Crew", "B", "")}},
+			{"start": "2026-10-06T01:30:00Z", "end": "2026-10-06T02:00:00Z", "value": 4, "attributes": []any{attr("Silo", "Silo 1", "#111111"), attr("Recipe", "Brown", "#222222"), attr("Crew", "A", "")}},
+		}}}})
+	}
+	d := testDatasource(srv)
+	good := queryItem{Tree: "model", Type: itemMeasure, ID: 200}
+	series := func(resp backend.DataResponse) string {
+		var out []string
+		for _, fr := range resp.Frames {
+			out = append(out, fr.Fields[1].Config.DisplayNameFromDS+"="+strings.Join(floatColumn(fr), ","))
+		}
+		return strings.Join(out, ";")
+	}
+
+	// Split by Silo and Recipe: one series per combination.
+	resp := runQuery(t, d, queryModel{Items: []queryItem{good}, Context: contextEvent, EventID: 2, TimeAt: "start",
+		EventAttribute: "Silo", EventSplit: true,
+		EventAttributes: []eventAttributeRule{{Attribute: "Recipe", Split: true}}})
+	want := "Site/Line 1/Production/Good · Silo 1 · Bob=2;" +
+		"Site/Line 1/Production/Good · Silo 1 · Brown=1,4;" +
+		"Site/Line 1/Production/Good · Silo 2 · Brown=3"
+	if got := series(resp); got != want {
+		t.Errorf("combination split = %s", got)
+	}
+	labels := resp.Frames[1].Fields[1].Labels
+	if labels["Silo"] != "Silo 1" || labels["Recipe"] != "Brown" {
+		t.Errorf("labels = %v", labels)
+	}
+	if c := resp.Frames[1].Fields[1].Config.Color; c != nil {
+		t.Errorf("combination colour = %v, want Grafana's", c)
+	}
+
+	// Filter by two attributes, split by a third: Recipe Brown and Silo 1, per crew.
+	resp = runQuery(t, d, queryModel{Items: []queryItem{good}, Context: contextEvent, EventID: 2, TimeAt: "start",
+		EventAttribute: "Recipe", EventValues: []string{"Brown"},
+		EventAttributes: []eventAttributeRule{{Attribute: "Silo", Values: []string{"Silo 1"}}, {Attribute: "Crew", Split: true}}})
+	if got := series(resp); got != "Site/Line 1/Production/Good · A=1,4" {
+		t.Errorf("filtered = %s", got)
+	}
+
+	// Split by one attribute keeps Flow's colours, as before.
+	resp = runQuery(t, d, queryModel{Items: []queryItem{good}, Context: contextEvent, EventID: 2, EventAttribute: "Silo", EventSplit: true})
+	if c := resp.Frames[0].Fields[1].Config.Color; c == nil || c["fixedColor"] != "#111111" {
+		t.Errorf("single split colour = %v", c)
+	}
+}

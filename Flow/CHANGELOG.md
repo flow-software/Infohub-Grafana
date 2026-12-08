@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- **Split by** in calendar context: a period measure's values per value of an event attribute in its context, as a series per value (e.g. flour used per Silo), optionally kept to some values. Until now calendar context read only period totals, and event context reads per event period, so these split values could not be shown.
+- Event context takes **several attributes**: periods must match every one, and Series per value on more than one gives a series per combination of their values (e.g. Silo × Recipe). Saved queries with one attribute read as before.
+- Dependencies: a long calculation no longer runs off the screen in a node's or edge's click menu. Measures in the same metric are named without the metric (`Availability ShiftValue`, not `Line OEE.Availability ShiftValue`), and a formula longer than 70 characters goes on over further rows, broken before an operator so measure names stay whole.
+- Built with Go 1.26.11 and github.com/klauspost/compress 1.20.2, which fix two security advisories reported against 1.0.2 (an HTTP/1 server crash in the Go standard library, and a panic on some compressed frames).
+
 ## 1.0.2
 
 - Built with Go 1.26.10 and golang.org/x/net 0.62.0, which fix the security advisories reported against 1.0.1 (Go standard library, and HTML parsing in x/net).

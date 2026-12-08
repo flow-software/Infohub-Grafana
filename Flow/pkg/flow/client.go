@@ -391,6 +391,10 @@ type MeasureDataRequest struct {
 	// AllVersions returns every version of each period's value, not only
 	// the preferred one (preferred=false).
 	AllVersions bool
+	// Attributes, for calendar periods, returns each period's values split
+	// by the event attributes in the measure's context (one per attribute
+	// value) instead of its total.
+	Attributes bool
 }
 
 func (c *Client) MeasureData(ctx context.Context, r MeasureDataRequest) (*MeasureData, error) {
@@ -404,6 +408,9 @@ func (c *Client) MeasureData(ctx context.Context, r MeasureDataRequest) (*Measur
 		q.Set("attributes", "true")
 	} else {
 		q.Set("calendarid", strconv.Itoa(r.CalendarID))
+		if r.Attributes {
+			q.Set("attributes", "true")
+		}
 	}
 	addIDs(q, "id", r.IDs)
 	addIDs(q, "templateid", r.TemplateIDs)

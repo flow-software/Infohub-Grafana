@@ -141,6 +141,13 @@ export class DataSource extends DataSourceWithBackend<FlowQuery, FlowOptions> {
         ? srv.replace(query.variableAttribute, scopedVars)
         : query.variableAttribute,
       eventAttribute: query.eventAttribute ? srv.replace(query.eventAttribute, scopedVars) : query.eventAttribute,
+      eventAttributes: query.eventAttributes?.map((r) => ({
+        ...r,
+        attribute: srv.replace(r.attribute, scopedVars),
+        values: expandValues(r.values, scopedVars),
+      })),
+      splitAttribute: query.splitAttribute ? srv.replace(query.splitAttribute, scopedVars) : query.splitAttribute,
+      splitValues: expandValues(query.splitValues, scopedVars),
     };
     if (query.measureVariable) {
       const ids = expandValues([query.measureVariable], scopedVars) ?? [];

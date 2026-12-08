@@ -661,3 +661,63 @@ func TestDescribeNestedMeasureWholeName(t *testing.T) {
 		t.Errorf("info = %+v", got)
 	}
 }
+
+// Split by an event attribute in calendar context: Flow returns each period's
+// values per attribute value (no total), which become a series per value.
+func TestCalendarSplitByEventAttribute(t *testing.T) {
+	f, srv := newFakeFlow(t)
+	silo := func(value, color string) map[string]any { return attr("Silo", value, color) }
+	f.handlers["/api/v1/data/measures"] = func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("attributes") != "true" || q.Get("calendarid") != "1" || q.Get("eventPeriods") != "" {
+			t.Errorf("data/measures query %s", r.URL.RawQuery)
+		}
+		writeJSON(w, 200, map[string]any{"errors": []string{}, "values": []map[string]any{
+			{"id": 200, "data": []map[string]any{
+				{"start": "2026-10-06T01:00:00Z", "end": "2026-10-06T02:00:00Z", "value": 4, "attribute": silo("Silo 1", "#A0CBE8")},
+				{"start": "2026-10-06T00:00:00Z", "end": "2026-10-06T01:00:00Z", "value": 3, "attribute": silo("Silo 1", "#A0CBE8")},
+				{"start": "2026-10-06T00:00:00Z", "end": "2026-10-06T01:00:00Z", "value": 2, "attribute": silo("Silo 2", "")},
+				{"start": "2026-10-06T00:00:00Z", "end": "2026-10-06T01:00:00Z", "value": 9, "attribute": attr("Recipe", "Brown", "")},
+			}},
+			// No Silo in its context: Flow sends no split values.
+			{"id": 300, "data": []map[string]any{}},
+		}})
+	}
+	d := testDatasource(srv)
+	items := []queryItem{{Tree: "model", Type: itemMeasure, ID: 200}, {Tree: "model", Type: itemMeasure, ID: 300}}
+
+	resp := runQuery(t, d, queryModel{Items: items, SplitAttribute: "Silo"})
+	if resp.Error != nil {
+		t.Fatal(resp.Error)
+	}
+	var got []string
+	for _, fr := range resp.Frames {
+		got = append(got, fr.Fields[1].Config.DisplayNameFromDS+"="+strings.Join(floatColumn(fr), ","))
+	}
+	// Values in time order per silo; Recipe values are not part of the split;
+	// the measure without the split stays as an empty series.
+	want := []string{
+		"Site/Line 1/Production/Good · Silo 1=3,4",
+		"Site/Line 1/Production/Good · Silo 2=2",
+		"Site/Line 2/Production/Good=",
+	}
+	if strings.Join(got, ";") != strings.Join(want, ";") {
+		t.Errorf("series = %v", got)
+	}
+	if lbl := resp.Frames[0].Fields[1].Labels["Silo"]; lbl != "Silo 1" {
+		t.Errorf("labels = %v", resp.Frames[0].Fields[1].Labels)
+	}
+	if c := resp.Frames[0].Fields[1].Config.Color; c == nil || c["fixedColor"] != "#A0CBE8" {
+		t.Errorf("silo 1 colour = %v", c)
+	}
+	if n := resp.Frames[0].Meta; n == nil || len(n.Notices) == 0 || !strings.Contains(n.Notices[0].Text, "1 of the measures have no values split by Silo") {
+		t.Errorf("notices = %+v", n)
+	}
+
+	// Kept to Silo 2 (the fake answers both measures whatever is asked).
+	resp = runQuery(t, d, queryModel{Items: items, SplitAttribute: "Silo", SplitValues: []string{"Silo 2"}})
+	if names := displayNames(resp.Frames); len(names) != 2 || names[0] != "Site/Line 1/Production/Good · Silo 2" ||
+		strings.Join(floatColumn(resp.Frames[0]), ",") != "2" {
+		t.Errorf("kept to Silo 2 = %v", names)
+	}
+}
