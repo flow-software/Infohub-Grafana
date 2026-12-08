@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- `INSTALL.md` and the release notes no longer describe installing from the Grafana plugin catalog: Infohub is installed from the release zip and stays unsigned. No plugin changes.
+
 ## 1.1.0
 
 - **Split by** in calendar context: a period measure's values per value of an event attribute in its context, as a series per value (e.g. flour used per Silo), optionally kept to some values. Until now calendar context read only period totals, and event context reads per event period, so these split values could not be shown.

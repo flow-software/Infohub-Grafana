@@ -6,7 +6,7 @@ Grafana plugins for Flow.
 | --- | --- | --- |
 | [`Flow/`](Flow) | Flow data source: model and template measures, tags, Flow charts as tables, and measure dependencies as a node graph | [Releases](https://github.com/flow-software/Infohub-Grafana/releases) (`flow-v*`) |
 
-Each release has a zip per platform (Windows, Linux, macOS), one for any platform, checksums and install steps. The plugin is not signed yet, so Grafana must be told to load it; see [`Flow/INSTALL.md`](Flow/INSTALL.md).
+Each release has a zip per platform (Windows, Linux, macOS), one for any platform, checksums and install steps. The plugin is unsigned, so Grafana must be told to load it; see [`Flow/INSTALL.md`](Flow/INSTALL.md).
 
 ## Support and security
 

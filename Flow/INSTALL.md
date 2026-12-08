@@ -1,20 +1,12 @@
 # Installing Infohub
 
-## From the Grafana plugin catalog
-
-In Grafana, open **Administration → Plugins and data → Plugins**, search for **Infohub** and select **Install**. Or, on the Grafana server:
-
-```sh
-grafana cli plugins install flowsoftware-infohub-datasource
-```
-
-Then restart Grafana if you used the command line.
+The plugin is installed from a release zip. It is **unsigned**, so Grafana only loads it when it is named in `allow_loading_unsigned_plugins`, and it needs a self-hosted Grafana: Grafana Cloud does not load unsigned plugins.
 
 ## From a release zip
 
 1. Unzip the archive into Grafana's plugins directory, so the result is `<plugins>/flowsoftware-infohub-datasource/plugin.json`.
    The plugins directory is `/var/lib/grafana/plugins` on Linux packages and Docker, and `<Grafana install>\data\plugins` on Windows.
-2. Only if the build is unsigned (a build from before the catalog release, or one you built yourself), allow it in `grafana.ini`:
+2. Allow the unsigned plugin in `grafana.ini`:
 
    ```ini
    [plugins]
